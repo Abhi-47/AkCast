@@ -1,6 +1,7 @@
 package com.gencast.receiver
 
 import android.app.Activity
+import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -9,6 +10,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
@@ -32,27 +34,20 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Ultra-lightweight (<15 MB RAM, pure Android framework) native 1080p Wi-Fi Screen Cast receiver.
+ * Smooth, ultra-lightweight (<25 MB PSS) native 1080p Wi-Fi Screen Cast receiver (v1.1.0).
  *
- * Uses the projector's dedicated hardware H.264 decoder (OMX.hisi.video.decoder.avc on Hi3751V350)
- * outputting zero-copy directly to a fullscreen SurfaceView, plus low-latency 48 kHz AudioTrack.
- *
- * Wire protocol (TCP :9100, TCP_NODELAY):
- *   Header (13 B): [type:1][len:4 BE][ptsUs:8 BE]
- *     1 = H.264 SPS/PPS config (csd-0)
- *     2 = H.264 IDR keyframe
- *     3 = H.264 P-frame
- *     4 = PCM16LE 48 kHz stereo audio
- *     5 = Metadata UTF-8: "<width>x<height>|<fps>|<sampleRate>|<channels>"
- *     6 = Heartbeat
- *   Receiver -> Sender: single byte 'K' (0x4B) to request an immediate IDR keyframe.
- *
- * Discovery beacon (UDP :9101 every 1.5 s):
- *   "GCST|<model>|<ip>|9100"
+ * Key smoothness fixes over v1.0.0:
+ *  - Acquires WIFI_MODE_FULL_LOW_LATENCY lock while streaming (prevents Wi-Fi PS stutter bursts!).
+ *  - Zero silent P-frame drops (waits up to 150 ms for OMX.hisi input buffer instead of 10 ms!).
+ *  - Decouples AudioTrack playback onto its own background queue so audio never stalls H.264 video.
+ *  - Sets KEY_OPERATING_RATE=60, KEY_LOW_LATENCY=1, KEY_PRIORITY=0 on OMX.hisi.video.decoder.avc.
+ *  - Perfectly centered Standby UI.
  */
 class MainActivity : Activity(), SurfaceHolder.Callback {
 
@@ -95,19 +90,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private val running = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     @Volatile private var activeClient: Socket? = null
     @Volatile private var surfaceReady = false
 
     private var decoder: MediaCodec? = null
-    private var decoderLock = Any()
-    private var drainThread: Thread? = null
+    private val decoderLock = Any()
     @Volatile private var drainActive = false
     @Volatile private var codecWidth = 1920
     @Volatile private var codecHeight = 1080
     @Volatile private var latestConfig: ByteArray? = null
 
+    private val audioQueue = LinkedBlockingQueue<ByteArray>(24)
     private var audioTrack: AudioTrack? = null
     private var audioSampleRate = 48_000
+    @Volatile private var audioThreadActive = false
+
     private val bytesWindow = AtomicLong(0L)
     private val framesWindow = AtomicLong(0L)
     @Volatile private var isStreaming = false
@@ -138,7 +136,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         runCatching { activeClient?.close() }
         runCatching { serverSocket?.close() }
         releaseDecoder()
-        releaseAudio()
+        stopAudioWorker()
+        releaseWifiLock()
         super.onDestroy()
     }
 
@@ -155,9 +154,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun buildUi(): FrameLayout {
-        rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.BLACK)
-        }
+        rootLayout = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
         surfaceView = SurfaceView(this)
         rootLayout.addView(
@@ -169,7 +166,6 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             )
         )
 
-        // Minimal sleek Alpine Midnight standby overlay
         standbyOverlay = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -183,6 +179,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val brandRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         brandRow.addView(TextView(this).apply {
             text = "Gen"
@@ -200,6 +197,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         standbyOverlay.addView(TextView(this).apply {
             text = "Native 1080p Wi-Fi Screen Receiver"
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
             setTextColor(Color.parseColor("#94A3B8"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             setPadding(0, dp(6), 0, dp(26))
@@ -208,7 +207,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setPadding(dp(34), dp(22), dp(34), dp(22))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(42), dp(24), dp(42), dp(24))
             background = GradientDrawable().apply {
                 setColor(Color.argb(200, 19, 28, 46))
                 cornerRadius = dp(20).toFloat()
@@ -217,19 +217,22 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         statusText = TextView(this).apply {
             text = "Ready — open GenCast on your phone to cast"
+            gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#34D399"))
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
         }
         ipText = TextView(this).apply {
             text = "${getLocalIpv4()}:$STREAM_PORT"
+            gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             typeface = Typeface.MONOSPACE
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 28f)
             setPadding(0, dp(8), 0, dp(6))
         }
         val modelText = TextView(this).apply {
             text = "${Build.MANUFACTURER} ${Build.MODEL} • HW H.264 Ready"
+            gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#64748B"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
         }
@@ -240,13 +243,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         rootLayout.addView(
             standbyOverlay,
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
+            FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
         )
 
-        // Tiny subtle top-right HUD pill while streaming
         hudText = TextView(this).apply {
             text = ""
             setTextColor(Color.argb(210, 226, 232, 240))
@@ -270,14 +269,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         return rootLayout
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) {
-        surfaceReady = true
-    }
-
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-        surfaceReady = true
-    }
-
+    override fun surfaceCreated(holder: SurfaceHolder) { surfaceReady = true }
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) { surfaceReady = true }
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         surfaceReady = false
         releaseDecoder()
@@ -297,9 +290,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         runCatching {
                             for (ni in NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()) {
                                 if (!ni.isUp || ni.isLoopback) continue
-                                for (ia in ni.interfaceAddresses) {
-                                    ia.broadcast?.hostAddress?.let { targets.add(it) }
-                                }
+                                for (ia in ni.interfaceAddresses) ia.broadcast?.hostAddress?.let { targets.add(it) }
                             }
                         }
                         for (t in targets) {
@@ -318,7 +309,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         try {
             val srv = ServerSocket(STREAM_PORT).apply {
                 reuseAddress = true
-                receiveBufferSize = 256 * 1024
+                receiveBufferSize = 512 * 1024
             }
             serverSocket = srv
             while (running.get()) {
@@ -336,6 +327,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun handleClient(sock: Socket) {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
+        acquireWifiLock()
+        startAudioWorker()
         isStreaming = true
         bytesWindow.set(0L)
         framesWindow.set(0L)
@@ -347,15 +340,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         try {
             sock.tcpNoDelay = true
-            sock.receiveBufferSize = 256 * 1024
-            sock.soTimeout = 8000
-            val inp = DataInputStream(BufferedInputStream(sock.getInputStream(), 64 * 1024))
+            sock.receiveBufferSize = 512 * 1024
+            sock.soTimeout = 10_000
+            val inp = DataInputStream(BufferedInputStream(sock.getInputStream(), 128 * 1024))
             val out: OutputStream = sock.getOutputStream()
 
-            // Immediately ask sender for an IDR keyframe so video locks in <0.2s.
             runCatching { out.write('K'.code); out.flush() }
 
-            var payloadBuf = ByteArray(128 * 1024)
+            var payloadBuf = ByteArray(192 * 1024)
             var waitedForIdr = true
 
             while (running.get() && activeClient === sock) {
@@ -364,9 +356,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 val ptsUs = inp.readLong()
                 if (len < 0 || len > 4 * 1024 * 1024) break
 
-                if (len > payloadBuf.size) {
-                    payloadBuf = ByteArray(len + 16384)
+                if (type == TYPE_AUDIO) {
+                    val audioChunk = ByteArray(len)
+                    if (len > 0) inp.readFully(audioChunk, 0, len)
+                    bytesWindow.addAndGet(len.toLong())
+                    // Drop oldest audio chunk if queue fills so video stays silky & in sync.
+                    if (!audioQueue.offer(audioChunk)) {
+                        audioQueue.poll()
+                        audioQueue.offer(audioChunk)
+                    }
+                    continue
                 }
+
+                if (len > payloadBuf.size) payloadBuf = ByteArray(len + 32768)
                 if (len > 0) inp.readFully(payloadBuf, 0, len)
                 bytesWindow.addAndGet(len.toLong())
 
@@ -387,36 +389,35 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         }
                         if (sr != audioSampleRate) {
                             audioSampleRate = sr
-                            releaseAudio()
+                            releaseAudioTrack()
                         }
                     }
                     TYPE_CONFIG -> {
                         val cfg = payloadBuf.copyOf(len)
                         latestConfig = cfg
-                        if (surfaceReady) {
-                            initOrResetDecoder(codecWidth, codecHeight, cfg)
-                        }
+                        if (surfaceReady) initOrResetDecoder(codecWidth, codecHeight, cfg)
                         waitedForIdr = true
                         runCatching { out.write('K'.code); out.flush() }
                     }
                     TYPE_IDR -> {
-                        if (decoder == null && surfaceReady) {
-                            initOrResetDecoder(codecWidth, codecHeight, latestConfig)
-                        }
-                        if (feedDecoder(payloadBuf, len, ptsUs, isKeyFrame = true)) {
+                        if (decoder == null && surfaceReady) initOrResetDecoder(codecWidth, codecHeight, latestConfig)
+                        if (feedDecoderBlocking(payloadBuf, len, ptsUs, isKeyFrame = true)) {
                             waitedForIdr = false
                             framesWindow.incrementAndGet()
+                        } else {
+                            // Ask sender for a fresh IDR if decoder reset mid-stream.
+                            runCatching { out.write('K'.code); out.flush() }
                         }
                     }
                     TYPE_PFRAME -> {
                         if (!waitedForIdr && decoder != null) {
-                            if (feedDecoder(payloadBuf, len, ptsUs, isKeyFrame = false)) {
+                            if (feedDecoderBlocking(payloadBuf, len, ptsUs, isKeyFrame = false)) {
                                 framesWindow.incrementAndGet()
+                            } else {
+                                waitedForIdr = true
+                                runCatching { out.write('K'.code); out.flush() }
                             }
                         }
-                    }
-                    TYPE_AUDIO -> {
-                        if (len > 0) playAudio(payloadBuf, len)
                     }
                     TYPE_PING -> { /* keepalive */ }
                 }
@@ -427,13 +428,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 activeClient = null
                 isStreaming = false
                 releaseDecoder()
-                releaseAudio()
+                stopAudioWorker()
+                releaseWifiLock()
                 runOnUiThread {
                     standbyOverlay.visibility = View.VISIBLE
                     hudText.visibility = View.GONE
                     statusText.text = "Ready — open GenCast on your phone to cast"
                     ipText.text = "${getLocalIpv4()}:$STREAM_PORT"
-                    // Reset SurfaceView back to full size on standby
                     surfaceView.layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -457,9 +458,10 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         runCatching { setInteger(MediaFormat.KEY_LOW_LATENCY, 1) }
                     }
+                    runCatching { setInteger(MediaFormat.KEY_OPERATING_RATE, 60) }
                     runCatching { setInteger(MediaFormat.KEY_PRIORITY, 0) }
+                    runCatching { setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1024 * 1024) }
                 }
-                // Prefer HiSilicon's dedicated hardware AVC decoder for silky 1080p zero-copy output.
                 val codec = try {
                     MediaCodec.createByCodecName("OMX.hisi.video.decoder.avc")
                 } catch (_: Exception) {
@@ -469,18 +471,24 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 codec.start()
                 decoder = codec
                 drainActive = true
-                drainThread = Thread({ runDrainLoop(codec) }, "GenCastDrain").apply {
-                    isDaemon = true
-                    start()
-                }
+                Thread({ runDrainLoop(codec) }, "GenCastDrain").apply { isDaemon = true; start() }
             }
         }
     }
 
-    private fun feedDecoder(data: ByteArray, len: Int, ptsUs: Long, isKeyFrame: Boolean): Boolean {
+    /**
+     * Never silently drop P-frames! Wait cleanly up to ~160 ms for an input buffer so
+     * H.264 reference frames stay intact and video remains silky smooth.
+     */
+    private fun feedDecoderBlocking(data: ByteArray, len: Int, ptsUs: Long, isKeyFrame: Boolean): Boolean {
         val codec = decoder ?: return false
         return try {
-            val inIdx = codec.dequeueInputBuffer(10_000L)
+            var inIdx = -1
+            for (attempt in 0 until 8) {
+                if (!running.get() || decoder !== codec) return false
+                inIdx = codec.dequeueInputBuffer(20_000L)
+                if (inIdx >= 0) break
+            }
             if (inIdx < 0) return false
             val buf = codec.getInputBuffer(inIdx) ?: return false
             buf.clear()
@@ -499,7 +507,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY) }
         while (drainActive && decoder === codec) {
             try {
-                val outIdx = codec.dequeueOutputBuffer(info, 15_000L)
+                val outIdx = codec.dequeueOutputBuffer(info, 12_000L)
                 when {
                     outIdx >= 0 -> codec.releaseOutputBuffer(outIdx, true)
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
@@ -544,7 +552,26 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 runCatching { d.release() }
             }
         }
-        drainThread = null
+    }
+
+    private fun startAudioWorker() {
+        stopAudioWorker()
+        audioQueue.clear()
+        audioThreadActive = true
+        Thread({
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
+            while (audioThreadActive && running.get()) {
+                val pcm = audioQueue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                playAudio(pcm, pcm.size)
+            }
+            releaseAudioTrack()
+        }, "GenCastAudioOut").apply { isDaemon = true; start() }
+    }
+
+    private fun stopAudioWorker() {
+        audioThreadActive = false
+        audioQueue.clear()
+        releaseAudioTrack()
     }
 
     private fun playAudio(pcm: ByteArray, len: Int) {
@@ -553,7 +580,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             val sr = audioSampleRate.coerceIn(16_000, 48_000)
             val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
             if (minBuf <= 0) return
-            val targetBuf = ((48 * sr * 4) / 1000).coerceAtLeast(minBuf)
+            val targetBuf = ((60 * sr * 4) / 1000).coerceAtLeast(minBuf)
             track = runCatching {
                 AudioTrack.Builder()
                     .setAudioAttributes(
@@ -580,12 +607,31 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         runCatching { track.write(pcm, 0, len, AudioTrack.WRITE_NON_BLOCKING) }
     }
 
-    private fun releaseAudio() {
+    private fun releaseAudioTrack() {
         val t = audioTrack
         audioTrack = null
-        if (t != null) {
-            runCatching { t.pause(); t.flush(); t.release() }
+        if (t != null) runCatching { t.pause(); t.flush(); t.release() }
+    }
+
+    private fun acquireWifiLock() {
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wm.createWifiLock(mode, "GenCastRx::WifiLock").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
         }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+        wifiLock = null
     }
 
     private fun runHudLoop() {

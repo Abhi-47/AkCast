@@ -75,7 +75,7 @@ private fun GenCastPhoneApp() {
     var status by remember { mutableStateOf(CastService.status) }
     var maxSide by remember { mutableIntStateOf(prefs.getInt("max_side", 1920)) }
     var fps by remember { mutableIntStateOf(prefs.getInt("fps", 30)) }
-    var bitrateMbps by remember { mutableIntStateOf(prefs.getInt("bitrate", 8)) }
+    var bitrateMbps by remember { mutableIntStateOf(prefs.getInt("bitrate", 6)) }
     var includeAudio by remember { mutableStateOf(prefs.getBoolean("audio", true)) }
     var showIpDialog by remember { mutableStateOf(false) }
 
@@ -393,9 +393,9 @@ private fun GenCastPhoneApp() {
                         }
                     }
 
-                    Text("Bitrate (use 8–12 Mbps on 5 GHz)", color = CastTheme.TextSecondary, fontSize = 11.sp)
+                    Text("Bitrate (VBR — 6 Mbps recommended for smooth 1080p)", color = CastTheme.TextSecondary, fontSize = 11.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(4 to "4 Mbps", 8 to "8 Mbps", 12 to "12 Mbps").forEach { (mb, label) ->
+                        listOf(4 to "4 Mbps", 6 to "6 Mbps", 10 to "10 Mbps").forEach { (mb, label) ->
                             FilterChip(
                                 selected = bitrateMbps == mb,
                                 onClick = { bitrateMbps = mb },
