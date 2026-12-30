@@ -1,0 +1,52 @@
+name: Build GenCast
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build Sender & Receiver APKs
+        run: ./gradlew :sender:assembleDebug :receiver:assembleDebug --no-daemon
+
+      - name: Stage Release APKs
+        run: |
+          mkdir -p dist
+          cp sender/build/outputs/apk/debug/sender-debug.apk dist/GenCast-Sender.apk
+          cp receiver/build/outputs/apk/debug/receiver-debug.apk dist/GenCast-Receiver.apk
+          ls -lh dist/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: gencast-apks
+          path: dist/*.apk
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/GenCast-Sender.apk
+            dist/GenCast-Receiver.apk
