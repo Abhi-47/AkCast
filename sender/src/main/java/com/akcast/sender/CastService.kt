@@ -1,4 +1,4 @@
-package com.gencast.sender
+package com.akcast.sender
 
 import android.Manifest
 import android.annotation.SuppressLint
@@ -71,9 +71,9 @@ data class CastStatus(
 class CastService : Service() {
 
     companion object {
-        const val ACTION_START = "com.gencast.sender.START"
-        const val ACTION_STOP = "com.gencast.sender.STOP"
-        const val ACTION_KEYFRAME = "com.gencast.sender.KEYFRAME"
+        const val ACTION_START = "com.akcast.sender.START"
+        const val ACTION_STOP = "com.akcast.sender.STOP"
+        const val ACTION_KEYFRAME = "com.akcast.sender.KEYFRAME"
 
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
@@ -84,7 +84,7 @@ class CastService : Service() {
         const val EXTRA_BITRATE_MBPS = "bitrate_mbps"
         const val EXTRA_AUDIO = "audio"
 
-        private const val CH_ID = "gencast_live"
+        private const val CH_ID = "akcast_live"
         private const val NOTIF_ID = 4100
 
         private const val TYPE_CONFIG = 1
@@ -223,7 +223,7 @@ class CastService : Service() {
                 outStream = BufferedOutputStream(sock.getOutputStream(), 128 * 1024)
 
                 // Dedicated async socket writer thread so encoder & audio threads never stall on TCP I/O.
-                Thread({ runTxWriterLoop() }, "GenCastTx").apply { isDaemon = true; start() }
+                Thread({ runTxWriterLoop() }, "AkCastTx").apply { isDaemon = true; start() }
 
                 val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
                 val proj = mpm.getMediaProjection(resultCode, resultData)
@@ -243,14 +243,14 @@ class CastService : Service() {
                 registerRotationWatcher()
                 reconfigureVideoEncoder()
 
-                Thread({ runControlReader(sock.getInputStream()) }, "GenCastCtrlRx").apply { isDaemon = true; start() }
+                Thread({ runControlReader(sock.getInputStream()) }, "AkCastCtrlRx").apply { isDaemon = true; start() }
                 if (enableAudio) startAudioCapture(proj)
-                Thread({ runStatsLoop() }, "GenCastStats").apply { isDaemon = true; start() }
+                Thread({ runStatsLoop() }, "AkCastStats").apply { isDaemon = true; start() }
             } catch (e: Exception) {
                 stopCasting("Connect failed: ${e.message ?: "error"}")
                 stopSelf()
             }
-        }, "GenCastStart").apply { isDaemon = true; start() }
+        }, "AkCastStart").apply { isDaemon = true; start() }
     }
 
     private fun runTxWriterLoop() {
@@ -353,7 +353,7 @@ class CastService : Service() {
         enqueue(TYPE_META, 0L, meta, critical = true)
 
         virtualDisplay = proj.createVirtualDisplay(
-            "GenCastDisplay",
+            "AkCastDisplay",
             w,
             h,
             dm.densityDpi,
@@ -363,7 +363,7 @@ class CastService : Service() {
             null
         )
 
-        Thread({ runEncoderDrain(enc) }, "GenCastVidEnc").apply { isDaemon = true; start() }
+        Thread({ runEncoderDrain(enc) }, "AkCastVidEnc").apply { isDaemon = true; start() }
         emitStatus(
             CastStatus(
                 active = true,
@@ -485,7 +485,7 @@ class CastService : Service() {
                         break
                     }
                 }
-            }, "GenCastAudCap").apply { isDaemon = true; start() }
+            }, "AkCastAudCap").apply { isDaemon = true; start() }
         }
     }
 
@@ -519,7 +519,7 @@ class CastService : Service() {
                 if (!running.get() || displayId != Display.DEFAULT_DISPLAY) return
                 val rot = currentRotation()
                 if (lastRotation != -1 && rot != lastRotation) {
-                    Thread({ runCatching { reconfigureVideoEncoder() } }, "GenCastRotate").start()
+                    Thread({ runCatching { reconfigureVideoEncoder() } }, "AkCastRotate").start()
                 }
             }
         }
@@ -602,7 +602,7 @@ class CastService : Service() {
                 @Suppress("DEPRECATION")
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            wifiLock = wm.createWifiLock(mode, "GenCast::WifiLock").apply {
+            wifiLock = wm.createWifiLock(mode, "AkCast::WifiLock").apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -617,7 +617,7 @@ class CastService : Service() {
     private fun createChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel(CH_ID, "GenCast Live", NotificationManager.IMPORTANCE_LOW)
+            NotificationChannel(CH_ID, "AkCast Live", NotificationManager.IMPORTANCE_LOW)
         )
     }
 
@@ -630,7 +630,7 @@ class CastService : Service() {
         )
         return Notification.Builder(this, CH_ID)
             .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle("GenCast Screen Casting")
+            .setContentTitle("AkCast Screen Casting")
             .setContentText(text)
             .setContentIntent(openPi)
             .addAction(Notification.Action.Builder(null, "Stop", stopPi).build())

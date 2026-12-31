@@ -1,4 +1,4 @@
-package com.gencast.receiver
+package com.akcast.receiver
 
 import android.app.Activity
 import android.content.Context
@@ -120,9 +120,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         surfaceView.holder.addCallback(this)
 
         running.set(true)
-        Thread({ runBeaconLoop() }, "GenCastBeacon").apply { isDaemon = true; start() }
-        Thread({ runTcpServer() }, "GenCastTcpSrv").apply { isDaemon = true; start() }
-        Thread({ runHudLoop() }, "GenCastHud").apply { isDaemon = true; start() }
+        Thread({ runBeaconLoop() }, "AkCastBeacon").apply { isDaemon = true; start() }
+        Thread({ runTcpServer() }, "AkCastTcpSrv").apply { isDaemon = true; start() }
+        Thread({ runHudLoop() }, "AkCastHud").apply { isDaemon = true; start() }
     }
 
     override fun onResume() {
@@ -182,7 +182,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         brandRow.addView(TextView(this).apply {
-            text = "Gen"
+            text = "Ak"
             setTextColor(Color.WHITE)
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 44f)
@@ -216,7 +216,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
         }
         statusText = TextView(this).apply {
-            text = "Ready — open GenCast on your phone to cast"
+            text = "Ready — open AkCast on your phone to cast"
             gravity = Gravity.CENTER
             setTextColor(Color.parseColor("#34D399"))
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -284,7 +284,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 while (running.get()) {
                     val ip = getLocalIpv4()
                     if (ip != "0.0.0.0") {
-                        val payload = "GCST|$model|$ip|$STREAM_PORT".toByteArray(StandardCharsets.UTF_8)
+                        val payload = "AKCT|$model|$ip|$STREAM_PORT".toByteArray(StandardCharsets.UTF_8)
                         val targets = LinkedHashSet<String>()
                         targets.add("255.255.255.255")
                         runCatching {
@@ -433,7 +433,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 runOnUiThread {
                     standbyOverlay.visibility = View.VISIBLE
                     hudText.visibility = View.GONE
-                    statusText.text = "Ready — open GenCast on your phone to cast"
+                    statusText.text = "Ready — open AkCast on your phone to cast"
                     ipText.text = "${getLocalIpv4()}:$STREAM_PORT"
                     surfaceView.layoutParams = FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
@@ -471,7 +471,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 codec.start()
                 decoder = codec
                 drainActive = true
-                Thread({ runDrainLoop(codec) }, "GenCastDrain").apply { isDaemon = true; start() }
+                Thread({ runDrainLoop(codec) }, "AkCastDrain").apply { isDaemon = true; start() }
             }
         }
     }
@@ -565,7 +565,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 playAudio(pcm, pcm.size)
             }
             releaseAudioTrack()
-        }, "GenCastAudioOut").apply { isDaemon = true; start() }
+        }, "AkCastAudioOut").apply { isDaemon = true; start() }
     }
 
     private fun stopAudioWorker() {
@@ -622,7 +622,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 @Suppress("DEPRECATION")
                 WifiManager.WIFI_MODE_FULL_HIGH_PERF
             }
-            wifiLock = wm.createWifiLock(mode, "GenCastRx::WifiLock").apply {
+            wifiLock = wm.createWifiLock(mode, "AkCastRx::WifiLock").apply {
                 setReferenceCounted(false)
                 acquire()
             }

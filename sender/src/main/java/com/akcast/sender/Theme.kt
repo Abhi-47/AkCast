@@ -1,4 +1,4 @@
-package com.gencast.sender
+package com.akcast.sender
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background

@@ -1,4 +1,4 @@
-package com.gencast.sender
+package com.akcast.sender
 
 import android.Manifest
 import android.app.Activity
@@ -57,16 +57,16 @@ class MainActivity : ComponentActivity() {
                     secondary = CastTheme.AccentIndigo
                 )
             ) {
-                GenCastPhoneApp()
+                AkCastPhoneApp()
             }
         }
     }
 }
 
 @Composable
-private fun GenCastPhoneApp() {
+private fun AkCastPhoneApp() {
     val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("gencast_prefs", Context.MODE_PRIVATE) }
+    val prefs = remember { context.getSharedPreferences("akcast_prefs", Context.MODE_PRIVATE) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
 
@@ -157,11 +157,11 @@ private fun GenCastPhoneApp() {
         onDispose { CastService.statusListener = null }
     }
 
-    // Auto-discover GenCast TV (:9101 GCST) — holds MulticastLock so Android never drops beacons.
+    // Auto-discover AkCast TV (:9101 AKCT) — holds MulticastLock so Android never drops beacons.
     LaunchedEffect(Unit) {
         val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val lock = runCatching {
-            wm?.createMulticastLock("GenCast::DiscLock")?.apply {
+            wm?.createMulticastLock("AkCast::DiscLock")?.apply {
                 setReferenceCounted(false)
                 acquire()
             }
@@ -235,7 +235,7 @@ private fun GenCastPhoneApp() {
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Row {
-                                Text("Gen", color = CastTheme.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                                Text("Ak", color = CastTheme.TextPrimary, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                                 Text("Cast", color = CastTheme.AccentCyan, fontSize = 22.sp, fontWeight = FontWeight.Bold)
                             }
                             Text("Native 1080p Wi-Fi Mirroring", color = CastTheme.TextDim, fontSize = 11.sp)
@@ -340,7 +340,7 @@ private fun GenCastPhoneApp() {
                         Spacer(Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                discovered.firstOrNull { it.ip == ip }?.model ?: if (ip.isBlank()) "Open GenCast TV on projector" else "Manual Projector",
+                                discovered.firstOrNull { it.ip == ip }?.model ?: if (ip.isBlank()) "Open AkCast TV on projector" else "Manual Projector",
                                 color = CastTheme.TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Medium,
@@ -459,9 +459,9 @@ private fun listenBeaconOnce(port: Int, timeoutMs: Int): CastTarget? {
             sock.receive(pkt)
             val text = String(pkt.data, 0, pkt.length, StandardCharsets.UTF_8).trim()
             val parts = text.split("|")
-            if (parts.size >= 4 && parts[0] == "GCST") {
+            if (parts.size >= 4 && parts[0] == "AKCT") {
                 CastTarget(
-                    model = parts[1].ifBlank { "GenCast TV" },
+                    model = parts[1].ifBlank { "AkCast TV" },
                     ip = parts[2].ifBlank { pkt.address?.hostAddress.orEmpty() },
                     port = parts[3].toIntOrNull() ?: 9100
                 )

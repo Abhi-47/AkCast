@@ -1,4 +1,4 @@
-name: Build GenCast
+name: Build AkCast
 
 on:
   push:
@@ -32,14 +32,14 @@ jobs:
       - name: Stage Release APKs
         run: |
           mkdir -p dist
-          cp sender/build/outputs/apk/debug/sender-debug.apk dist/GenCast-Sender.apk
-          cp receiver/build/outputs/apk/debug/receiver-debug.apk dist/GenCast-Receiver.apk
+          cp sender/build/outputs/apk/debug/sender-debug.apk dist/AkCast-Sender.apk
+          cp receiver/build/outputs/apk/debug/receiver-debug.apk dist/AkCast-Receiver.apk
           ls -lh dist/
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: gencast-apks
+          name: akcast-apks
           path: dist/*.apk
 
       - name: Publish GitHub Release
@@ -48,5 +48,5 @@ jobs:
         with:
           generate_release_notes: true
           files: |
-            dist/GenCast-Sender.apk
-            dist/GenCast-Receiver.apk
+            dist/AkCast-Sender.apk
+            dist/AkCast-Receiver.apk

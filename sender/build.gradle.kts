@@ -5,15 +5,15 @@ plugins {
 }
 
 android {
-    namespace = "com.gencast.sender"
+    namespace = "com.akcast.sender"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.gencast.sender"
+        applicationId = "com.akcast.sender"
         minSdk = 29
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "2.0.0"
     }
 
     buildTypes {

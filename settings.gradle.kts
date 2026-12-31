@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "GenCast"
+rootProject.name = "AkCast"
 include(":sender", ":receiver")

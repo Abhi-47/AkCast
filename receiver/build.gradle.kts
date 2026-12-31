@@ -4,15 +4,15 @@ plugins {
 }
 
 android {
-    namespace = "com.gencast.receiver"
+    namespace = "com.akcast.receiver"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.gencast.receiver"
+        applicationId = "com.akcast.receiver"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "2.0.0"
     }
 
     buildTypes {

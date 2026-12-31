@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.GenCast" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.AkCast" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">#070B13</item>
         <item name="android:statusBarColor">#13203A</item>
         <item name="android:navigationBarColor">#070B13</item>
