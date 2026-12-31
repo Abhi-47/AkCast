@@ -102,6 +102,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     @Volatile private var latestConfig: ByteArray? = null
 
     private val audioQueue = LinkedBlockingQueue<ByteArray>(24)
+    private val audioLock = Any()
     private var audioTrack: AudioTrack? = null
     private var audioSampleRate = 48_000
     @Volatile private var audioThreadActive = false
@@ -512,9 +513,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     outIdx >= 0 -> codec.releaseOutputBuffer(outIdx, true)
                     outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val fmt = codec.outputFormat
-                        val vw = fmt.getInteger(MediaFormat.KEY_WIDTH)
-                        val vh = fmt.getInteger(MediaFormat.KEY_HEIGHT)
-                        if (vw > 0 && vh > 0) updateSurfaceAspect(vw, vh)
+                        if (fmt.containsKey(MediaFormat.KEY_WIDTH) && fmt.containsKey(MediaFormat.KEY_HEIGHT)) {
+                            val vw = fmt.getInteger(MediaFormat.KEY_WIDTH)
+                            val vh = fmt.getInteger(MediaFormat.KEY_HEIGHT)
+                            if (vw > 0 && vh > 0) updateSurfaceAspect(vw, vh)
+                        }
                     }
                 }
             } catch (_: Exception) {
@@ -575,42 +578,46 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun playAudio(pcm: ByteArray, len: Int) {
-        var track = audioTrack
-        if (track == null) {
-            val sr = audioSampleRate.coerceIn(16_000, 48_000)
-            val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
-            if (minBuf <= 0) return
-            val targetBuf = ((60 * sr * 4) / 1000).coerceAtLeast(minBuf)
-            track = runCatching {
-                AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setSampleRate(sr)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(targetBuf)
-                    .setTransferMode(AudioTrack.MODE_STREAM)
-                    .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-                    .build()
-                    .also { it.play() }
-            }.getOrNull() ?: return
-            audioTrack = track
+        synchronized(audioLock) {
+            var track = audioTrack
+            if (track == null) {
+                val sr = audioSampleRate.coerceIn(16_000, 48_000)
+                val minBuf = AudioTrack.getMinBufferSize(sr, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT)
+                if (minBuf <= 0) return
+                val targetBuf = ((60 * sr * 4) / 1000).coerceAtLeast(minBuf)
+                track = runCatching {
+                    AudioTrack.Builder()
+                        .setAudioAttributes(
+                            AudioAttributes.Builder()
+                                .setUsage(AudioAttributes.USAGE_MEDIA)
+                                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                                .build()
+                        )
+                        .setAudioFormat(
+                            AudioFormat.Builder()
+                                .setSampleRate(sr)
+                                .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                                .build()
+                        )
+                        .setBufferSizeInBytes(targetBuf)
+                        .setTransferMode(AudioTrack.MODE_STREAM)
+                        .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
+                        .build()
+                        .also { it.play() }
+                }.getOrNull() ?: return
+                audioTrack = track
+            }
+            runCatching { track.write(pcm, 0, len, AudioTrack.WRITE_NON_BLOCKING) }
         }
-        runCatching { track.write(pcm, 0, len, AudioTrack.WRITE_NON_BLOCKING) }
     }
 
     private fun releaseAudioTrack() {
-        val t = audioTrack
-        audioTrack = null
-        if (t != null) runCatching { t.pause(); t.flush(); t.release() }
+        synchronized(audioLock) {
+            val t = audioTrack
+            audioTrack = null
+            if (t != null) runCatching { t.pause(); t.flush(); t.release() }
+        }
     }
 
     private fun acquireWifiLock() {

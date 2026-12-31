@@ -257,6 +257,7 @@ class CastService : Service() {
         runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO) }
         val hdr = ByteArray(13)
         val hdrBuf = ByteBuffer.wrap(hdr)
+        var lastFlushMs = System.currentTimeMillis()
         try {
             while (running.get()) {
                 val pkt = txQueue.poll(250, TimeUnit.MILLISECONDS) ?: continue
@@ -267,8 +268,12 @@ class CastService : Service() {
                 hdrBuf.putLong(pkt.ptsUs)
                 out.write(hdr, 0, 13)
                 if (pkt.len > 0) out.write(pkt.payload, 0, pkt.len)
-                // Only flush immediately when queue is empty so bursts coalesce smoothly into fewer TCP segments!
-                if (txQueue.isEmpty()) out.flush()
+                val nowMs = System.currentTimeMillis()
+                val urgent = pkt.type == TYPE_CONFIG || pkt.type == TYPE_META || pkt.type == TYPE_IDR
+                if (urgent || txQueue.isEmpty() || (nowMs - lastFlushMs) >= 20L) {
+                    out.flush()
+                    lastFlushMs = nowMs
+                }
                 bytesWindow.addAndGet((13 + pkt.len).toLong())
             }
         } catch (_: Exception) {
@@ -283,8 +288,10 @@ class CastService : Service() {
         if (!running.get()) return
         val pkt = OutPacket(type, ptsUs, data, len)
         if (critical) {
-            // Ensure META/CONFIG/IDR never get dropped.
+            // Drop stale audio packets first so critical META/CONFIG/IDR never corrupt P-frame refs.
             while (!txQueue.offer(pkt)) {
+                val audioDrop = txQueue.firstOrNull { it.type == TYPE_AUDIO }
+                if (audioDrop != null && txQueue.remove(audioDrop)) continue
                 val dropped = txQueue.poll() ?: break
                 if (dropped.type == TYPE_CONFIG || dropped.type == TYPE_META) {
                     txQueue.offer(dropped)
